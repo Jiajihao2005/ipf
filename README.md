@@ -1,6 +1,6 @@
 # IPF · 增量评审创作框架
 
-> **当前版本 1.1.0**（MIT 协议）。版本历史见 [CHANGELOG.md](CHANGELOG.md)。
+> **当前版本 1.1.1**（MIT 协议）。版本历史见 [CHANGELOG.md](CHANGELOG.md)。
 
 单文件 Python CLI（零依赖，Python 3.10+，实测 3.9.6 可跑），为长创作类 AI 项目（游戏 / 前端 / 美术）服务。
 
@@ -180,5 +180,5 @@ DSH 插件硬闸（`plugins/ipf-gate/`，以 agent preset 形态安装，模式�
 
 ```bash
 python3 -m py_compile ipf.py        # 语法检查
-bash tests/smoke.sh                 # 冒烟测试（29 项断言）
+bash tests/smoke.sh                 # 冒烟测试（31 项断言）
 ```

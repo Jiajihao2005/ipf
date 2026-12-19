@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ipf - 增量评审创作框架 CLI 原型 v0.3.0
+"""ipf - 增量评审创作框架 CLI
 
 核心原则：
   锚点 = 不可压缩层（方向判断，带ID，原文调取；修订不覆盖，历史全留）
@@ -58,11 +58,19 @@ v1.1.0：
   + 锚点索引：.ipf/index.json 缓存元数据（目录签名陈旧检测，手改文件自动重建）；
     context/status/review/add 等高频读不再全量扫描锚点文件
   + ipf find <关键词>：锚点内容关键词检索（title/content/goal/quote）
+
+v1.1.1（代码全量复查）：
+  + 原子写：锚点/配置/计数器/索引写入走临时文件+替换，防中断损坏
+  + 配置损坏时报友好错误，不再裸堆栈
+  + anchor add 先校验 --artifact 文件存在（不烧 ID、不留半成品锚点）
+  + agent set 必须带 --desc；archive --compress 只打包本次归档文件
+  + last_fetch 倒序扫描（时间有序时早停）
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import sys
@@ -71,7 +79,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 CONFIG = "ipf.config.json"
 META = ".ipf"
 TYPES = ("requirement", "decision", "style", "convention", "assessment")
@@ -89,6 +97,13 @@ def die(msg: str, code: int = 1):
     sys.exit(code)
 
 
+def atomic_write(p: Path, text: str):
+    """临时文件 + 原子替换：写一半崩溃也不会损坏原文件。"""
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, p)
+
+
 def root_of(start: str | None = None) -> Path:
     p = Path(start or Path.cwd()).resolve()
     for d in [p, *p.parents]:
@@ -98,12 +113,15 @@ def root_of(start: str | None = None) -> Path:
 
 
 def load_cfg(root: Path) -> dict:
-    return json.loads((root / CONFIG).read_text(encoding="utf-8"))
+    try:
+        return json.loads((root / CONFIG).read_text(encoding="utf-8"))
+    except Exception as e:
+        die(f"配置文件损坏: {root / CONFIG}（{e}）")
 
 
 def save_cfg(root: Path, cfg: dict):
-    (root / CONFIG).write_text(
-        json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write(root / CONFIG,
+                 json.dumps(cfg, ensure_ascii=False, indent=2))
 
 
 def meta(root: Path, name: str) -> Path:
@@ -117,7 +135,7 @@ def next_id(root: Path, prefix: str) -> str:
     c = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
     n = c.get(prefix, 0) + 1
     c[prefix] = n
-    p.write_text(json.dumps(c), encoding="utf-8")
+    atomic_write(p, json.dumps(c))
     return f"{prefix}-{n:04d}"
 
 
@@ -162,8 +180,8 @@ def get_anchor(root: Path, aid: str) -> dict | None:
 
 
 def save_anchor(root: Path, a: dict):
-    (anchors_dir(root) / f"{a['id']}.json").write_text(
-        json.dumps(a, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write(anchors_dir(root) / f"{a['id']}.json",
+                 json.dumps(a, ensure_ascii=False, indent=2))
 
 
 def new_anchor(root: Path, atype: str, title: str, content: str, status: str,
@@ -207,19 +225,42 @@ def last_fetch(root: Path, aid: str, hours: int = 24) -> str | None:
     p = meta(root, "reads.jsonl")
     if not p.exists():
         return None
+    lines = p.read_text(encoding="utf-8").splitlines()
+    if not lines:
+        return None
     cutoff = datetime.now().astimezone() - timedelta(hours=hours)
     best = None
-    for line in p.read_text(encoding="utf-8").splitlines():
+
+    def ts_of(line: str):
         try:
-            rec = json.loads(line)
-            ts = datetime.fromisoformat(rec.get("ts", ""))
+            return datetime.fromisoformat(json.loads(line).get("ts", ""))
         except Exception:
-            continue
-        if ts < cutoff:
-            continue
-        if aid in (rec.get("ids") or []):
-            if best is None or ts > best:
+            return None
+
+    first = ts_of(lines[0])
+    last = ts_of(lines[-1])
+    # v1.1.1: 追加写的时间戳通常有序——有序时倒序早停，避免全量扫描。
+    if first is not None and last is not None and first <= last:
+        for line in reversed(lines):
+            try:
+                rec = json.loads(line)
+                ts = datetime.fromisoformat(rec.get("ts", ""))
+            except Exception:
+                continue
+            if ts < cutoff:
+                break
+            if aid in (rec.get("ids") or []):
                 best = ts
+                break
+    else:
+        for line in lines:
+            ts = ts_of(line)
+            if ts is None or ts < cutoff:
+                continue
+            rec = json.loads(line)
+            if aid in (rec.get("ids") or []):
+                if best is None or ts > best:
+                    best = ts
     return best.isoformat(timespec="seconds") if best else None
 
 
@@ -277,8 +318,8 @@ def anchor_index(root: Path) -> dict[str, dict]:
             "parent": a.get("parent"),
             "review": a.get("review") or {},
         }
-    p.write_text(json.dumps({"sig": sig, "items": items},
-                            ensure_ascii=False), encoding="utf-8")
+    atomic_write(p, json.dumps({"sig": sig, "items": items},
+                               ensure_ascii=False))
     return items
 
 
@@ -308,8 +349,8 @@ def load_art(root: Path) -> dict:
 
 
 def save_art(root: Path, idx: dict):
-    art_index_path(root).write_text(
-        json.dumps(idx, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write(art_index_path(root),
+                 json.dumps(idx, ensure_ascii=False, indent=2))
 
 
 def add_artifact(root: Path, src_path: str, desc: str = "",
@@ -491,6 +532,13 @@ def cmd_anchor_add(args):
     if args.artifact and args.type == "requirement" and cfg["mode"] == "review":
         die("requirement 卡是需求确认，不挂产出物：先让人类 pass 确认需求，"
             "再做单元（产出挂 decision/style 卡）。")
+    # v1.1.1: 先校验产出物文件存在，避免建了卡、烧了 ID 才发现文件不存在
+    if args.artifact:
+        src = Path(args.artifact)
+        if not src.is_absolute():
+            src = Path.cwd() / src
+        if not src.is_file():
+            die(f"产出物文件不存在: {args.artifact}")
     a = new_anchor(root, args.type, args.title, args.content, status,
                    source=args.source, parent=args.parent, refs=refs,
                    goal=args.goal, quote=args.quote, choices=choices)
@@ -908,7 +956,8 @@ def cmd_archive(args):
     if args.compress and moved:
         tarname = ld / f"archive_{datetime.now().strftime('%Y%m%d_%H%M%S')}.tar.gz"
         with tarfile.open(tarname, "w:gz") as tar:
-            tar.add(arch, arcname="archive")
+            for f in moved:
+                tar.add(arch / f, arcname=f)
         print(f"[ipf] 已压缩: {tarname.name}")
     log(root, "archive", {"moved": len(moved), "compress": args.compress})
     return 0
@@ -929,9 +978,9 @@ def cmd_agent(args):
             print(f"- {name}: {desc}")
         return 0
     if args.sub == "set":
-        if not args.name:
+        if not args.name or not (args.desc or "").strip():
             die("用法: ipf agent set <name> --desc <职责描述>")
-        agents[args.name] = args.desc or ""
+        agents[args.name] = args.desc
         save_cfg(root, cfg)
         log(root, "agent.set", {"name": args.name, "desc": args.desc})
         print(f"[ipf] Agent 已声明: {args.name} = {args.desc}")
