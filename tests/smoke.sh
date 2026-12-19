@@ -43,6 +43,25 @@ out=$($PY "$IPF" review A-0001 --pass 2>&1) || fatal "review pass"
 echo "$out" | grep -q "轻评估" || fatal "通过后应触发轻评估"
 echo "$out" | grep -q "需求确认" || fatal "requirement 卡评审应显示需求确认提示"
 
+say "v1.1.0: 锚点索引存在且陈旧自动重建"
+[ -f .ipf/index.json ] || fatal "index.json 应已生成"
+grep -q '"A-0001"' .ipf/index.json || fatal "索引应含 A-0001"
+python3 - <<'EOF'
+import json, pathlib
+p = pathlib.Path('anchors/A-0001.json')
+a = json.loads(p.read_text(encoding='utf-8'))
+a['title'] = '需求:角色移动(手改)'
+p.write_text(json.dumps(a, ensure_ascii=False))
+EOF
+$PY "$IPF" anchor list | grep -q "手改" || fatal "索引应随文件修改自动重建"
+python3 - <<'EOF'
+import json, pathlib
+p = pathlib.Path('anchors/A-0001.json')
+a = json.loads(p.read_text(encoding='utf-8'))
+a['title'] = '需求:角色移动'
+p.write_text(json.dumps(a, ensure_ascii=False))
+EOF
+
 say "v0.6.0: 引用链检查发现坏锚点文件"
 printf '%s' '{"id": "A-0998", "type": "decision", "status": "active", "title": "t", "content": "c", "goal": "", "quote": null, "choices": [], "source": "x", "created_at": "2026-01-01T00:00:00+08:00", "review": null, "parent": null, "references": ["A-9999"], "related_artifacts": []}' > anchors/A-0999.json
 out=$($PY "$IPF" check 2>&1)
@@ -68,6 +87,12 @@ out=$($PY "$IPF" anchor add --type style --title "风格:配色" \
   --content "低饱和大地色" --goal "配色是否舒服" \
   --refs A-0001 --source claude 2>&1) || fatal "add A-0002"
 echo "$out" | grep -q "无调取记录" && fatal "已调取过不应警告"
+
+say "v1.1.0: ipf find 关键词检索"
+out=$($PY "$IPF" find "配色")
+echo "$out" | grep -q "A-0002" || fatal "find 应命中 A-0002"
+$PY "$IPF" find "不存在的词XYZ" | grep -q "没有匹配" \
+  || fatal "find 无命中应提示"
 
 say "v0.5.0: 红灯硬闸——有 pending 时不许开新单元"
 $PY "$IPF" anchor add --type decision --title "y" --content "y" \

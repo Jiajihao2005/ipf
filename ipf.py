@@ -53,6 +53,11 @@ v1.0.0 = 首个正式发布（内容为 v0.3.0 ~ v0.7.0 全部变更）。
 v1.0.1：
   + 评估先行：init 与 context 提示"项目第一步先评估（范围/现状/路线），
     评估卡经人类确认后再开工"
+
+v1.1.0：
+  + 锚点索引：.ipf/index.json 缓存元数据（目录签名陈旧检测，手改文件自动重建）；
+    context/status/review/add 等高频读不再全量扫描锚点文件
+  + ipf find <关键词>：锚点内容关键词检索（title/content/goal/quote）
 """
 from __future__ import annotations
 
@@ -66,7 +71,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
 
-VERSION = "1.0.1"
+VERSION = "1.1.0"
 CONFIG = "ipf.config.json"
 META = ".ipf"
 TYPES = ("requirement", "decision", "style", "convention", "assessment")
@@ -236,6 +241,61 @@ def parse_choices(raw: list[str] | None) -> list[dict]:
     return out
 
 
+# ---------------- 锚点索引（v1.1.0） ----------------
+
+def anchor_index(root: Path) -> dict[str, dict]:
+    """锚点元数据索引（id → type/status/title/parent/review/created_at）。
+
+    以目录签名（A-*.json 文件数 + 最大 mtime）做陈旧检测：
+    文件被写/改后签名变化，自动重建；高频读不再全量扫描文件。
+    """
+    ad = anchors_dir(root)
+    files = sorted(ad.glob("A-*.json"))
+    sig = [len(files), max((f.stat().st_mtime_ns for f in files), default=0)]
+    p = meta(root, "index.json")
+    if p.exists():
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if data.get("sig") == sig:
+                return data.get("items", {})
+        except Exception:
+            pass
+    items: dict[str, dict] = {}
+    for f in files:
+        try:
+            a = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        aid = a.get("id")
+        if not aid:
+            continue
+        items[aid] = {
+            "type": a.get("type", ""),
+            "status": a.get("status", ""),
+            "title": a.get("title", ""),
+            "created_at": a.get("created_at", ""),
+            "parent": a.get("parent"),
+            "review": a.get("review") or {},
+        }
+    p.write_text(json.dumps({"sig": sig, "items": items},
+                            ensure_ascii=False), encoding="utf-8")
+    return items
+
+
+def anchor_meta_list(root: Path, status: str | None = None,
+                     atype: str | None = None) -> list[dict]:
+    """按索引列锚点元数据（含 id）。"""
+    idx = anchor_index(root)
+    out = []
+    for aid, m in sorted(idx.items()):
+        if status and m.get("status") != status:
+            continue
+        if atype and m.get("type") != atype:
+            continue
+        out.append({"id": aid, **m})
+    return out
+
+
 # ---------------- 产出物 ----------------
 
 def art_index_path(root: Path) -> Path:
@@ -297,12 +357,13 @@ def add_artifact(root: Path, src_path: str, desc: str = "",
 # 写入 .ipf/assessments.jsonl（过程层），锚点目录只放方向。
 
 def assess(root: Path, trigger: str = "manual") -> dict:
-    anchors = all_anchors(root)
-    active = [a for a in anchors
-              if a["status"] == "active" and a["type"] != "assessment"]
-    pending = [a for a in anchors if a["status"] == "pending"]
-    rejected = [a for a in anchors if a["status"] == "rejected"]
-    superseded = [a for a in anchors if a["status"] == "superseded"]
+    items = anchor_meta_list(root)
+    anchors = items
+    active = [m for m in items
+              if m["status"] == "active" and m["type"] != "assessment"]
+    pending = [m for m in items if m["status"] == "pending"]
+    rejected = [m for m in items if m["status"] == "rejected"]
+    superseded = [m for m in items if m["status"] == "superseded"]
     idx = load_art(root)
     tc: dict[str, int] = {}
     for a in active:
@@ -392,7 +453,7 @@ def cmd_anchor_add(args):
     cfg = load_cfg(root)
     if args.type not in TYPES:
         die(f"type 必须是 {TYPES}")
-    pending = all_anchors(root, status="pending")
+    pending = anchor_meta_list(root, status="pending")
     # v0.5.0: 提交硬闸——红灯时不许开新单元（防"生成一堆不可用"）
     if pending and cfg["mode"] == "review":
         die(f"🛑 红灯：仍有 {len(pending)} 个 pending 未评审"
@@ -488,7 +549,7 @@ def cmd_anchor_revise(args):
 
 def cmd_anchor_list(args):
     root = root_of()
-    items = all_anchors(root, status=args.status, atype=args.type)
+    items = anchor_meta_list(root, status=args.status, atype=args.type)
     if not items:
         print("[ipf] 无匹配锚点。")
         return 0
@@ -511,7 +572,7 @@ def cmd_anchor_show(args):
 def cmd_artifact_add(args):
     root = root_of()
     cfg = load_cfg(root)
-    pending = all_anchors(root, status="pending")
+    pending = anchor_meta_list(root, status="pending")
     # v0.5.0: 红灯时只许把产出挂到待评审的卡上，不许开新单元
     if cfg["mode"] == "review" and pending \
             and args.anchor not in [a["id"] for a in pending]:
@@ -555,16 +616,18 @@ def print_anchor_full(a: dict):
 
 def cmd_context(args):
     root = root_of()
-    pending = all_anchors(root, status="pending")
-    # v0.3.0: assessment 是过程指标，不进索引
-    active = [a for a in all_anchors(root, status="active")
-              if a["type"] != "assessment"]
-    rejected = all_anchors(root, status="rejected")
+    # v1.1.0: 高频读走索引（元数据），全文读只在需要时做
+    pending = anchor_meta_list(root, status="pending")
+    active = [m for m in anchor_meta_list(root, status="active")
+              if m["type"] != "assessment"]
+    rejected = anchor_meta_list(root, status="rejected")
 
     if args.full:
-        record_read(root, ids=[a["id"] for a in active], source=args.source)
+        full_active = [a for a in all_anchors(root, status="active")
+                       if a["type"] != "assessment"]
+        record_read(root, ids=[a["id"] for a in full_active], source=args.source)
         print("## 全部 active 锚点原文（不推荐，仅小项目；大项目请用 --type/--ids）")
-        for a in active:
+        for a in full_active:
             print_anchor_full(a)
     elif args.ids:
         ids = [i.strip() for i in args.ids.split(",") if i.strip()]
@@ -634,8 +697,42 @@ def cmd_context(args):
         print("[提示] 每步只调取相关锚点原文，不要全量塞上下文。")
         print("  按类型: ipf context --type style")
         print("  按ID:   ipf context --ids A-0001,A-0003")
+        print("  检索:   ipf find <关键词>")
         print("  单条:   ipf anchor show A-0001")
         print("  改已通过的方向: ipf anchor revise <id> --content <新表述>")
+    return 0
+
+
+def cmd_find(args):
+    root = root_of()
+    kw = (args.keyword or "").strip()
+    if not kw:
+        die("用法: ipf find <关键词>")
+    kwl = kw.lower()
+    hits: list[tuple[dict, str]] = []
+    for a in all_anchors(root):
+        if args.type and a.get("type") != args.type:
+            continue
+        text = "\n".join([a.get("title", ""), a.get("content", ""),
+                          a.get("goal", ""), a.get("quote") or ""])
+        if kwl not in text.lower():
+            continue
+        snippet = ""
+        for line in text.splitlines():
+            if kwl in line.lower():
+                snippet = line.strip()
+                break
+        if snippet and len(snippet) > 90:
+            snippet = snippet[:90] + "…"
+        hits.append((a, snippet))
+    if not hits:
+        print(f"[ipf] 没有匹配「{kw}」的锚点。")
+        return 0
+    for a, sn in hits:
+        print(f"{MARKS.get(a['status'], '[?]')} {a['id']} "
+              f"[{a['type']}] {a['title']}")
+        if sn:
+            print(f"    …{sn}")
     return 0
 
 
@@ -857,11 +954,11 @@ def cmd_review(args):
     if cfg["mode"] != "review":
         print("[ipf] 当前不是评审模式，没有待评审项。")
         return 0
-    pending = all_anchors(root, status="pending")
+    pending = anchor_meta_list(root, status="pending")
     if not pending:
         print("[ipf] 没有待评审锚点。")
         return 0
-    target = get_anchor(root, args.id) if args.id else pending[0]
+    target = get_anchor(root, args.id) if args.id else get_anchor(root, pending[0]["id"])
     if not target:
         die(f"锚点不存在: {args.id}")
     if target["status"] != "pending":
@@ -1043,7 +1140,7 @@ def cmd_pick(args):
 def cmd_status(args):
     root = root_of()
     cfg = load_cfg(root)
-    anchors = all_anchors(root)
+    anchors = anchor_meta_list(root)
     by: dict[str, int] = {}
     for a in anchors:
         by[a["status"]] = by.get(a["status"], 0) + 1
@@ -1187,6 +1284,11 @@ def build_parser():
 
     s = sub.add_parser("check", help="一致性检查（未登记文件 + 引用链）")
     s.set_defaults(func=cmd_check)
+
+    s = sub.add_parser("find", help="按关键词检索锚点内容")
+    s.add_argument("keyword")
+    s.add_argument("--type", dest="type", choices=TYPES)
+    s.set_defaults(func=cmd_find)
 
     return p
 

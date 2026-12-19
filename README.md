@@ -1,6 +1,6 @@
 # IPF · 增量评审创作框架
 
-> **当前版本 1.0.0**（首个正式发布，MIT 协议）。版本历史见 [CHANGELOG.md](CHANGELOG.md)。
+> **当前版本 1.1.0**（MIT 协议）。版本历史见 [CHANGELOG.md](CHANGELOG.md)。
 
 单文件 Python CLI（零依赖，Python 3.10+，实测 3.9.6 可跑），为长创作类 AI 项目（游戏 / 前端 / 美术）服务。
 
@@ -99,6 +99,7 @@ ipf review A-0007
 | `ipf artifact list` | 列出产出物 |
 | `ipf assess` | 手动触发轻评估 |
 | `ipf check` | 一致性检查：未登记文件（疑似绕过 CLI 直写）+ 引用链完整性 |
+| `ipf find <关键词> [--type t]` | 按关键词检索锚点内容（title/content/goal/quote） |
 | `ipf stats [--by-type]` | 按 source 的评审验收历史（样本<10 会提示不可信） |
 | `ipf agent set <name> --desc <职责>` | 手写职责声明（路由不靠 AI 自评） |
 | `ipf archive [--days N] [--compress]` | 归档/压缩 logs |
@@ -165,7 +166,7 @@ DSH 插件硬闸（`plugins/ipf-gate/`，以 agent preset 形态安装，模式�
 ## 已知缺口（未动）
 
 - bash 直写绕过（上一条边界）；文件锁（多进程并发写 counters.json/reads.jsonl 会撞号）。
-- 检索层：锚点多后 context 索引变长（用到再补）。
+- 检索：已提供 `ipf find` 关键词检索；语义/嵌入检索留给规模真正需要时。
 - artifact 无 diff：改版是覆盖还是新登记未定。
 - "当前步骤"记录：未做（红绿灯 + pending 已隐含"做到哪"）。
 - 信任分级（哪些 Agent/类型可轻审）、source 名单校验：已识别，降级待做。
