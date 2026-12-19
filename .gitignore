@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.DS_Store
+
+# 试跑/演示项目（不进仓库）
+demo/
+trial-game/
+staging/
+meta/

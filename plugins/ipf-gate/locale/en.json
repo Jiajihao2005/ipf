@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "IPF gate",
+    "description": "Blocks file writes into IPF review-mode projects while anchors await human review, and injects the IPF operating protocol into the system prompt.",
+    "detail": "docs/DETAIL.md"
+  }
+}

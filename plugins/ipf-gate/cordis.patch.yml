@@ -1,0 +1,9 @@
+- insert:
+    - id: ipf-gate
+      name: '@local/ipf-gate'
+      config:
+        # 要硬闸的 IPF 项目目录（绝对路径）。红灯 = 该目录 anchors/ 里有 pending。
+        # 例如: projects: ["/Users/you/work/my-game"]
+        projects: []
+        # 会话工作区（相对路径的 file_path 按此解析；不填则相对路径写入不受限）。
+        sessionWorkspace: ''

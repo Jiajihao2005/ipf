@@ -1,0 +1,182 @@
+# IPF · 增量评审创作框架
+
+> **当前版本 1.0.0**（首个正式发布，MIT 协议）。版本历史见 [CHANGELOG.md](CHANGELOG.md)。
+
+单文件 Python CLI（零依赖，Python 3.10+，实测 3.9.6 可跑），为长创作类 AI 项目（游戏 / 前端 / 美术）服务。
+
+## 为什么需要它
+
+没有人能把项目开发的提示词写得面面俱到——大多数人只是丢给 AI 一段话。AI 拿到之后开始"联想"：一口气生成一大堆，做上半天，你回头一看，不知道从哪一步起它已经顺着自己的想法跑偏了。项目越长、上下文越挤，跑偏越狠，找回来越贵。
+
+真实的项目恰恰是增量的，充满不可控：需求会变、审美会变、范围会涨。所以哪怕最强的 AI，也无法独自开发一个长项目——它飞快产出一堆用不了的东西，然后陷入无休止的检查与返工；上下文一长，连它自己都干不动了。
+
+**与其让它狂奔到跑偏再返工，不如慢下来，把每一步都把住。**
+
+IPF 的主线只有一条：**把"事后返工"换成"事前确认"。** 人类的方向判断是项目里唯一值得信任、也唯一不能被压缩掉的东西。AI 每做一小块，先把这一块交到人类面前确认；确认过的方向变成永久锚点，之后每一步都按锚点原文来，而不是按 AI 的记忆来。
+
+## 我们实现的方法
+
+- **锚点（anchors/）**：人类确认过的需求、决策、风格、约定，存成带唯一 ID 的原文卡片，永不覆盖；后续每步按 ID 调取原文，不靠摘要记忆。
+- **最小验证单元**：一次只做一个单元，绑定一个人类一眼可判的问题（`--goal`）。
+- **人类评审门**：三类结果 pass / reject / amend；AI 拿不准时提交"选项+利弊"挂起，人类 `ipf pick` 选定。
+- **硬闸与红绿灯**：有未评审的卡时，新单元提交被拒绝，产出落不了地。
+- **需求确认**：需求卡必须附人类原话（`--quote`），确认理解一致才开工。
+- **读痕**：AI 调取锚点原文会留记录，评审时对照"它到底读没读"。
+- **DSH 模式开关**（可选插件）：开着才注入操作协议并拦截项目内文件写入；不开完全不干预。
+
+## 我们的边界（诚实声明）
+
+- IPF **不拦截生成，只拦截落地**：AI 在脑子里或聊天里生成什么，框架管不着；它写进项目文件，闸才起作用。
+- **读痕是证据，不是证明**：只能看到"经 CLI 调取过"，看不到"真的读了"。
+- **"停下"仍靠协议 + 人在场**：框架拦不住 AI 继续输出，只能让它无处落地，并让你当场看见。
+- **主观/客观的边界由人类裁决**：AI 判不准什么该问；IPF 把"该问的事"做成专门通道，但用不用仍是模型行为。
+- **单机零依赖是起点**：并发锁、检索、artifact diff 等按真实需要长，不提前造。
+
+## 两层结构
+
+| 层 | 位置 | 语义 |
+|---|---|---|
+| 锚点（不可压缩） | `anchors/A-0001.json` | 方向、裁决、风格标准，带唯一 ID，原文调取，修订不覆盖 |
+| 日志（可压缩） | `logs/YYYY-MM-DD.jsonl` | 过程记录，可归档压缩（`ipf archive`） |
+| 读痕（弱信号） | `.ipf/reads.jsonl` | 每次经 CLI 全文调取锚点的记录，供提交/评审时对照 |
+
+锚点状态：`pending`（待人类评审）/ `active`（事实源）/ `rejected`（被驳回，别重走）/ `superseded`（被新锚点取代：修订或已解答）。
+锚点类型：`requirement`（**必须附人类原话**）/ `decision`（AI 提案、人类裁决）/ `style` / `convention`（`assessment` 为 v0.2.0 遗留，不再新建）。
+
+## 快速开始
+
+```bash
+python3 ipf.py init mygame --mode review
+cd mygame
+```
+
+每轮循环：
+
+```bash
+# 1. 开工先看红绿灯
+ipf context
+#    🟢 绿灯 = 可以做下一个单元
+#    🛑 红灯 = 有 pending 未评审，只许把产出挂到待评审卡上，禁止开新单元（硬闸）
+
+# 2. 绿灯时：做最小验证单元，挂起并绑定单一验证目标
+ipf anchor add --type decision \
+  --title "角色移动手感" \
+  --goal "速度 200px/s 是否跟手" \
+  --content "……" \
+  --quote "你的原话照录（requirement 必填；decision 可不填）" \
+  --refs A-0001 --source claude \
+  --artifact move_demo.html --desc "最小移动 demo"
+
+# 3. 停下，等人类评审（红灯从此亮起；通过后自动轻评估，回到 1）
+ipf review          # 交互: pass | reject <说明> | amend <说明>（回车=pass，q=退出）
+
+# 拿不准时：提交选项卡挂起，人类用 pick 选定
+ipf anchor add --type decision --title "配色方案" --goal "选哪个" \
+  --content "两个候选待选" \
+  --choice "A|低饱和|耐看|寡淡" --choice "B|高饱和|醒目|腻" --source claude
+ipf pick A-0006 B    # 问题卡 → superseded，决议卡（人类裁决）直接 active
+
+# amend 闭环：你 amend 后，AI 读修订卡重做 → 产出挂修订卡 → 你验收修订卡
+ipf artifact add new_demo.html --anchor A-0007
+ipf review A-0007
+```
+
+## 命令速查
+
+| 命令 | 作用 |
+|---|---|
+| `ipf init <name> --mode review` | 新建项目（默认建 `./<name>/` 目录；`--path` 指定任意位置） |
+| `ipf mode [review\|normal]` | 查看/切换模式（约定：Agent 不偷偷切） |
+| `ipf status` | 项目状态、pending 提醒 |
+| `ipf context [--type t] [--ids A-1,A-2] [--full] [--source 名]` | 红绿灯 + 按需调取锚点原文（全文展示记入读痕；默认索引页不算"读"） |
+| `ipf anchor add --type … --title … --content … [--goal …] [--quote …] [--refs …] [--choice …] [--artifact …] [--source …]` | 提交锚点。review 模式：红灯时**硬拒绝**；--goal 必填；requirement 必须 --quote 且**不挂产出** |
+| `ipf anchor revise <id> --content <新表述> [--note <原因>]` | 人类修订 active 锚点：旧→superseded，新直接生效 |
+| `ipf anchor list [--status …] [--type …]` | 列出锚点 |
+| `ipf anchor show <id>` | 锚点详情 JSON（记入读痕） |
+| `ipf review [<id>] [--pass \| --reject <说明> \| --amend <说明>]` | 人类评审（三种结果，flag 互斥；选项卡只许 reject 或退出后 pick） |
+| `ipf pick <id> <label>` | 从选项卡选定（独立命令，不占评审结果枚举） |
+| `ipf artifact add <文件> [--anchor <id>] [--desc …]` | 登记产出物。红灯时只允许 `--anchor` 指向待评审卡；requirement 卡永不挂产出 |
+| `ipf artifact list` | 列出产出物 |
+| `ipf assess` | 手动触发轻评估 |
+| `ipf check` | 一致性检查：未登记文件（疑似绕过 CLI 直写）+ 引用链完整性 |
+| `ipf stats [--by-type]` | 按 source 的评审验收历史（样本<10 会提示不可信） |
+| `ipf agent set <name> --desc <职责>` | 手写职责声明（路由不靠 AI 自评） |
+| `ipf archive [--days N] [--compress]` | 归档/压缩 logs |
+
+## v0.5.0 增量说明（本次交付）
+
+目的对齐：**防"生成一堆不可用"**。上一版只有警告，AI 可以无视；这一版把产出落地变成硬约束。
+
+1. **提交硬闸**：review 模式有 pending 未清时，`anchor add` 直接拒绝；`artifact add` 只允许把产出挂到待评审的卡上。批量发散的产出**落不了地**。
+2. **context 红绿灯**：每步开工先看能不能动手（🟢/🛑），不再靠脑补。
+3. **requirement 强制 `--quote`**：人的事实源只收人的原话；AI 的提案走 decision。堵死"AI 编的需求被 pass 成事实"。
+4. **amend 闭环补全**：修订锚点 = 修改后的要求；AI 读它重做 → 产出挂它 → 人类验收它。之前这个闭环语义是洞。
+
+试跑实证：真实项目 `trial-game` 中，A-0001 未评审时，我尝试提交第二单元、甩产出物文件，**均被硬闸拒绝（exit=1）**——"生成一堆"从"靠自觉"变成"落不了地"。
+
+## 设计取舍（按约定列出）
+
+- **硬闸放在"落地"，不在"生成"**：框架拦不住 AI 脑内/聊天里的批量生成，但拦得住它进入项目。生成一堆废料在聊天里，和落成 20 张卡 20 个文件，是两个问题——后者已封死，前者仍靠协议（见已知缺口）。
+- **requirement 强制原话**：宁可让 AI 改走 decision 提案，也不让转述冒充需求。冷启动时 AI 的第一张卡就应该是 decision（提案），不是 requirement。
+- **红灯下允许"挂产出到 pending 卡"**：amend 闭环需要这个口子；它不属于"开新单元"，属于"完成已提交的单元"。
+- **评审结果仍只有三类**（pass/reject/amend）；pick 是独立命令；stats 不混入 pick。
+- **读痕是弱信号，不是证明**：只能证明"近 24h 经 CLI 调取过"；CLI 之外读文件留不下痕。
+- **强制 --goal 可能诱发 boilerplate**：接受，失效再改。
+
+## v0.6.0：ipf check + DSH 插件硬闸
+
+目的对齐继续：**防"生成一堆不可用"**。上一版封死了"落地要过闸"；试跑实测发现 AI 还能绕开 CLI 直写文件，这一版把两个口都补上。
+
+CLI（v0.6.0，任何环境有效）：
+
+1. `ipf check`：扫描项目目录里**未登记的文件**（疑似绕过 CLI 直写）和**引用链完整性**（坏引用/坏 parent/文件名与 id 不符/JSON 损坏）。
+2. `context` 每步提示未登记文件数量——绕道直写至少**现形**。
+
+DSH 插件硬闸（`plugins/ipf-gate/`，已安装并实测生效）：
+
+3. **L3 工具级拦截**：红灯状态下，AI 对项目目录的 `write`/`edit`/`apply_patch` 被
+   DSH 工具管线直接拒绝，附言指路"先 review / 用 artifact add 挂产出"。**实测：红灯时我尝试直写
+   trial-game 里的文件，被拦（返回拒绝原因）；只读和 CLI 路径不受限。**
+4. **L2 协议注入**：IPF 操作纪律（红灯先 context、一轮一单元、拿不准交选项、requirement 必带原话、
+   动手先读锚点）注入系统提示词，新会话自动在场（本会话属旧会话，注入效果待新会话验证）。
+
+诚实边界（照说不误）：
+
+- **bash 不受限**：shell 命令无法可靠解析写入路径，AI 仍可用 bash 绕道直写——配套防线是
+  `ipf check`（现形）+ 人类评审在场。
+- 相对路径写入需配置 `sessionWorkspace` 才命中；插件只对 DSH 内 Agent 生效；
+  其他环境请依赖 CLI 硬闸。
+- 插件配置在 `plugins/ipf-gate/cordis.patch.yml`（projects / sessionWorkspace），改后需重装或重启。
+
+## v0.7.0：需求确认机制
+
+**需求确认机制**——把"先明确需求再动手"焊进框架，不靠 AI 自觉。
+（试跑实证：AI 会把"增量游戏"这种有歧义的需求自己猜一个读法就动手做。）
+
+1. **requirement 卡不挂产出**：`anchor add --artifact` / `artifact add --anchor` 遇到
+   requirement 一律拒绝。需求的唯一终点是人类的 pass（= 确认理解一致），确认前 AI 落不了地。
+2. **amend 按类型分支**：requirement 修订卡提示"先 review 确认需求（pass 才生效），确认前不产出"；
+   其他类型保持重做闭环。
+3. **review 展示 requirement 卡时显示【需求确认】**：AI 的理解与人类原话一致才 pass，
+   不一致用 amend 说清楚。
+4. **L2 插件协议新增第 6 条**：需求未确认不产出；需求有歧义先问人类，不要自己猜。
+
+## 已知缺口（未动）
+
+- bash 直写绕过（上一条边界）；文件锁（多进程并发写 counters.json/reads.jsonl 会撞号）。
+- 检索层：锚点多后 context 索引变长（用到再补）。
+- artifact 无 diff：改版是覆盖还是新登记未定。
+- "当前步骤"记录：未做（红绿灯 + pending 已隐含"做到哪"）。
+- 信任分级（哪些 Agent/类型可轻审）、source 名单校验：已识别，降级待做。
+
+## 兼容性
+
+- 旧项目无需迁移：所有新字段缺失时自动兜底；已存在的 pending 卡不受新硬闸追溯。
+- `ipf.config.json` 的 version 字段只在新项目写入当前版本，旧项目保留旧值（无行为差异）。
+
+## 开发
+
+```bash
+python3 -m py_compile ipf.py        # 语法检查
+bash tests/smoke.sh                 # 冒烟测试（29 项断言）
+```

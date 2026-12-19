@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "IPF 硬闸",
+    "description": "IPF 评审项目红灯（有待评审锚点）时拦截 AI 的文件写入，并把 IPF 操作协议注入系统提示词。",
+    "detail": "docs/DETAIL.md"
+  }
+}
