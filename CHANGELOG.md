@@ -12,5 +12,5 @@
 - **读痕**：`context` / `anchor show` 的调取记入 `.ipf/reads.jsonl`，提交与评审时对照"到底读没读"
 - **轻评估 / stats 边界画像 / agent 职责声明 / logs 归档压缩**
 - **`ipf check`**：未登记文件（疑似绕过 CLI 直写）扫描 + 引用链完整性检查
-- **DSH 集成**（`plugins/ipf-gate`）：输入框 "IPF" 模式开关；开启后注入操作协议，并拦截红灯项目内的文件写入
+- **DSH 集成**（`plugins/ipf-gate`）：模式选择器里的 "IPF 增量评审" 模式（agent preset）；选中即注入操作协议并拦截红灯项目内的文件写入，其它模式零干预
 - 29 项冒烟测试（`tests/smoke.sh`）

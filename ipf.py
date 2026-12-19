@@ -49,6 +49,10 @@ v0.7.0 相对 v0.6.0 的变更（需求确认机制：把"先明确需求再动�
   + review 展示 requirement 卡时加"需求确认"提示：AI 理解与人类原话一致才 pass
 
 v1.0.0 = 首个正式发布（内容为 v0.3.0 ~ v0.7.0 全部变更）。
+
+v1.0.1：
+  + 评估先行：init 与 context 提示"项目第一步先评估（范围/现状/路线），
+    评估卡经人类确认后再开工"
 """
 from __future__ import annotations
 
@@ -62,7 +66,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 CONFIG = "ipf.config.json"
 META = ".ipf"
 TYPES = ("requirement", "decision", "style", "convention", "assessment")
@@ -358,6 +362,8 @@ def cmd_init(args):
         print("[ipf] 评审创作模式已开。每轮：产出最小单元 → "
               "`ipf anchor add --goal ...` 挂起 → 停下 → 人类 `ipf review`。")
         print("[ipf] 改已通过的方向: `ipf anchor revise <id> --content ...`。")
+        print("[ipf] 第一步：先评估（范围/现状/路线），"
+              "评估卡经人类确认后再开工。")
     else:
         print("[ipf] 普通模式。需要时 `ipf mode review` 切换。")
     return 0
@@ -584,8 +590,13 @@ def cmd_context(args):
                   f"现在只做一件事：把工作挂到已提交的卡上等评审；"
                   f"禁止开始下一单元。")
         else:
-            print("🟢 绿灯：无 pending。可以做下一个最小验证单元"
-                  "（一个 --goal、一个产出，做完挂起）。")
+            if not active:
+                print("🟢 绿灯：项目还没有任何锚点。"
+                      "第一步请先做评估（范围/现状/路线），"
+                      "提交评估卡（decision）经人类确认后再开工。")
+            else:
+                print("🟢 绿灯：无 pending。可以做下一个最小验证单元"
+                      "（一个 --goal、一个产出，做完挂起）。")
         stray = scan_stray_files(root)
         if stray:
             print(f"[ipf] ⚠️ 项目目录有 {len(stray)} 个未登记文件"

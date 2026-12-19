@@ -22,7 +22,7 @@ IPF 的主线只有一条：**把"事后返工"换成"事前确认"。** 人类�
 - **硬闸与红绿灯**：有未评审的卡时，新单元提交被拒绝，产出落不了地。
 - **需求确认**：需求卡必须附人类原话（`--quote`），确认理解一致才开工。
 - **读痕**：AI 调取锚点原文会留记录，评审时对照"它到底读没读"。
-- **DSH 模式开关**（可选插件）：开着才注入操作协议并拦截项目内文件写入；不开完全不干预。
+- **DSH "IPF 增量评审" 模式**（可选插件）：模式选择器里与 Standard 并列的一个模式；选中即注入操作协议并拦截项目内文件写入，其它模式零干预。
 
 ## 我们的边界（诚实声明）
 
@@ -132,7 +132,7 @@ CLI（v0.6.0，任何环境有效）：
 1. `ipf check`：扫描项目目录里**未登记的文件**（疑似绕过 CLI 直写）和**引用链完整性**（坏引用/坏 parent/文件名与 id 不符/JSON 损坏）。
 2. `context` 每步提示未登记文件数量——绕道直写至少**现形**。
 
-DSH 插件硬闸（`plugins/ipf-gate/`，已安装并实测生效）：
+DSH 插件硬闸（`plugins/ipf-gate/`，以 agent preset 形态安装，模式选择器里选 "IPF 增量评审" 即启用）：
 
 3. **L3 工具级拦截**：红灯状态下，AI 对项目目录的 `write`/`edit`/`apply_patch` 被
    DSH 工具管线直接拒绝，附言指路"先 review / 用 artifact add 挂产出"。**实测：红灯时我尝试直写
@@ -146,7 +146,8 @@ DSH 插件硬闸（`plugins/ipf-gate/`，已安装并实测生效）：
   `ipf check`（现形）+ 人类评审在场。
 - 相对路径写入需配置 `sessionWorkspace` 才命中；插件只对 DSH 内 Agent 生效；
   其他环境请依赖 CLI 硬闸。
-- 插件配置在 `plugins/ipf-gate/cordis.patch.yml`（projects / sessionWorkspace），改后需重装或重启。
+- 插件配置在该模式的 `ipf-gate` 插件 config 里（projects / sessionWorkspace），
+  经 DSH 模式编辑器修改；新会话生效。
 
 ## v0.7.0：需求确认机制
 

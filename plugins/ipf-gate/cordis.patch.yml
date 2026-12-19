@@ -1,9 +1,61 @@
 - insert:
-    - id: ipf-gate
-      name: '@local/ipf-gate'
+    - id: preset-ipf
+      name: '@deepseek-ai/dsh-agent-preset'
       config:
-        # 要硬闸的 IPF 项目目录（绝对路径）。红灯 = 该目录 anchors/ 里有 pending。
-        # 例如: projects: ["/Users/you/work/my-game"]
-        projects: []
-        # 会话工作区（相对路径的 file_path 按此解析；不填则相对路径写入不受限）。
-        sessionWorkspace: ''
+        id: ipf
+        name: IPF 增量评审
+        description: 大项目一步一步来：最小验证单元、人类评审门、锚点事实源。
+        order: 50
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: You are a coding agent powered by the {{model}} model.
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+          - id: tool-todo
+            name: '@deepseek-ai/dsh-tool-todo'
+          - id: tool-ask-user
+            name: '@deepseek-ai/dsh-tool-ask-user'
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+          - id: present
+            name: '@deepseek-ai/dsh-tool-present'
+          - id: tool-document
+            name: '@deepseek-ai/dsh-tool-document'
+          - id: tool-cordis
+            name: '@deepseek-ai/dsh-tool-cordis'
+          - id: tool-subagent
+            name: '@deepseek-ai/dsh-tool-subagent'
+            config:
+              provider: spawn
+              toolName: subagent
+              modelSelection: true
+              modelDiscovery: true
+          - id: tool-subagent-fork
+            name: '@deepseek-ai/dsh-tool-subagent'
+            config:
+              provider: fork
+              toolName: subagent_fork
+          - id: ipf-gate
+            name: '@local/ipf-gate'
+            config:
+              # 要硬闸的 IPF 项目目录（绝对路径）。例如:
+              # projects: ["/Users/you/work/my-game"]
+              projects: []
+              # 会话工作区（相对路径 file_path 按此解析；可不填）
+              sessionWorkspace: ''
