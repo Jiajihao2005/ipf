@@ -1,5 +1,13 @@
 # 更新日志
 
+## 2.0.0（2026-12-20）
+
+站在前人肩膀上（调研 [Spec Kit](https://github.com/github/spec-kit)、[CodexSpec](https://github.com/Zts0hg/codexspec)、[MemoryMaster](https://pypi.org/project/memorymaster/)、[phases-oss](https://pypi.org/project/phases-oss/)、[EntireContext](https://pypi.org/project/entirecontext/) 等）：
+
+- **`ipf brief`（AI 上工快照）**：紧凑低 token 的项目状态（红绿灯、active 一行一卡、pending、
+  最近否决、下一步提示）；`--mermaid` 出人看的思维导图（GitHub 直接渲染）；`--save` 存 `.ipf/`
+- **`--proof` 客观自证**：提交时跑可复跑命令，exit 0 才允许挂起，证据存卡并在评审时展示
+
 ## 1.0.0（2026-12-19）
 
 首个正式发布。包含 v0.3.0 → v0.7.0 的全部功能：

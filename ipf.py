@@ -65,6 +65,12 @@ v1.1.1（代码全量复查）：
   + anchor add 先校验 --artifact 文件存在（不烧 ID、不留半成品锚点）
   + agent set 必须带 --desc；archive --compress 只打包本次归档文件
   + last_fetch 倒序扫描（时间有序时早停）
+
+v2.0.0（站在前人肩膀上）：
+  + ipf map：项目总览思维导图（Markdown + Mermaid，GitHub 直接渲染），
+    一眼看全貌；修订/取代链、待评审队列、产出物一并列出
+  + --proof 客观自证：提交时跑一条可复跑命令，exit 0 才允许挂起，
+    结果存卡；评审时摆出自证证据（"客观内容自行处理"机械化）
 """
 from __future__ import annotations
 
@@ -73,13 +79,14 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tarfile
 from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
 
-VERSION = "1.1.1"
+VERSION = "2.0.0"
 CONFIG = "ipf.config.json"
 META = ".ipf"
 TYPES = ("requirement", "decision", "style", "convention", "assessment")
@@ -187,7 +194,8 @@ def save_anchor(root: Path, a: dict):
 def new_anchor(root: Path, atype: str, title: str, content: str, status: str,
                source: str = "agent", parent: str | None = None,
                refs: list[str] | None = None, goal: str = "",
-               quote: str = "", choices: list[dict] | None = None) -> dict:
+               quote: str = "", choices: list[dict] | None = None,
+               proof: dict | None = None) -> dict:
     a = {
         "id": next_id(root, "A"),
         "type": atype,
@@ -197,6 +205,7 @@ def new_anchor(root: Path, atype: str, title: str, content: str, status: str,
         "goal": goal,
         "quote": quote or None,
         "choices": choices or [],
+        "proof": proof,
         "source": source,
         "created_at": now(),
         "review": None,
@@ -297,7 +306,7 @@ def anchor_index(root: Path) -> dict[str, dict]:
     if p.exists():
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
-            if data.get("sig") == sig:
+            if data.get("sig") == sig and data.get("v") == 2:
                 return data.get("items", {})
         except Exception:
             pass
@@ -317,8 +326,9 @@ def anchor_index(root: Path) -> dict[str, dict]:
             "created_at": a.get("created_at", ""),
             "parent": a.get("parent"),
             "review": a.get("review") or {},
+            "proof": a.get("proof") or {},
         }
-    atomic_write(p, json.dumps({"sig": sig, "items": items},
+    atomic_write(p, json.dumps({"sig": sig, "v": 2, "items": items},
                                ensure_ascii=False))
     return items
 
@@ -539,9 +549,24 @@ def cmd_anchor_add(args):
             src = Path.cwd() / src
         if not src.is_file():
             die(f"产出物文件不存在: {args.artifact}")
+    # v2.0.0: --proof 客观自证——exit 0 才允许挂起（客观内容自行处理机械化）
+    proof = None
+    if args.proof:
+        try:
+            r = subprocess.run(args.proof, shell=True, capture_output=True,
+                               text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            die("proof 超时（120s）")
+        tail = (r.stdout + r.stderr).strip().splitlines()[-8:]
+        proof = {"command": args.proof, "exit_code": r.returncode,
+                 "output_tail": "\n".join(tail)[:800], "at": now()}
+        if r.returncode != 0:
+            die(f"proof 未通过（exit={r.returncode}）：客观自证失败不能提交。\n"
+                f"{proof['output_tail']}")
     a = new_anchor(root, args.type, args.title, args.content, status,
                    source=args.source, parent=args.parent, refs=refs,
-                   goal=args.goal, quote=args.quote, choices=choices)
+                   goal=args.goal, quote=args.quote, choices=choices,
+                   proof=proof)
     if args.artifact:
         add_artifact(root, args.artifact, desc=args.desc or "",
                      anchor_id=a["id"])
@@ -651,6 +676,9 @@ def print_anchor_full(a: dict):
         print(f"验证目标: {a['goal']}")
     if a.get("quote"):
         print(f"人类原话: {a['quote']}")
+    if a.get("proof"):
+        print(f"自证: {a['proof'].get('command')} "
+              f"(exit={a['proof'].get('exit_code')})")
     print(a["content"])
     if a.get("choices"):
         print("选项:")
@@ -781,6 +809,72 @@ def cmd_find(args):
               f"[{a['type']}] {a['title']}")
         if sn:
             print(f"    …{sn}")
+    return 0
+
+
+def cmd_brief(args):
+    """AI 上工快照：紧凑低 token 的项目状态（v2.0.0）。
+
+    主消费者是 AI：每轮开工、新会话接手、上下文压缩前恢复时读这份。
+    --mermaid 输出给人/GitHub 看的思维导图；--save 存到 .ipf/ 作快照。
+    """
+    root = root_of()
+    cfg = load_cfg(root)
+    pending = anchor_meta_list(root, status="pending")
+    active = [m for m in anchor_meta_list(root, status="active")
+              if m["type"] != "assessment"]
+    rejected = anchor_meta_list(root, status="rejected")
+
+    if args.mermaid:
+        by_type: dict[str, list] = {}
+        for m in active:
+            by_type.setdefault(m["type"], []).append(m)
+
+        def mm(s: str) -> str:
+            return (s.replace("(", "（").replace(")", "）")
+                     .replace("[", "「").replace("]", "」")
+                     .replace('"', "'").replace(":", "："))
+
+        lines = ["```mermaid", "mindmap",
+                 f"  root(({mm(cfg['name'])}))"]
+        for t in TYPES:
+            items = by_type.get(t)
+            if not items:
+                continue
+            lines.append(f"    {mm(t)}")
+            for m in items:
+                pf = " ✓自证" if (m.get("proof") or {}).get("exit_code") == 0 else ""
+                lines.append(f"      {m['id']} {mm(m['title'][:24])}{pf}")
+        lines.append("```")
+        text = "\n".join(lines) + "\n"
+    else:
+        if pending:
+            head = f"🛑 红灯：{len(pending)} 个待评审"
+            nxt = "只许把产出挂到待评审卡；停下等人类评审。"
+        elif not active:
+            head = "🟢 绿灯：空项目"
+            nxt = "第一步先评估（范围/现状/路线），评估卡经人类确认后再开工。"
+        else:
+            head = "🟢 绿灯"
+            nxt = "做一个最小单元（一个 --goal、一个产出），挂起后停下等评审。"
+        lines = [head, f"[active {len(active)}]"]
+        for m in active:
+            pf = " ✓" if (m.get("proof") or {}).get("exit_code") == 0 else ""
+            lines.append(f"  {m['id']} {m['type']} {m['title'][:32]}{pf}")
+        lines.append(f"[pending {len(pending)}]")
+        for m in pending:
+            lines.append(f"  {m['id']} {m['type']} {m['title'][:32]}")
+        lines.append(f"[rejected 最近{min(3, len(rejected))}]")
+        for m in rejected[-3:]:
+            lines.append(f"  {m['id']} {m['title'][:32]}")
+        lines.append(f"下一步：{nxt}")
+        text = "\n".join(lines) + "\n"
+
+    print(text, end="")
+    if args.save:
+        fname = ".ipf/map.md" if args.mermaid else ".ipf/brief.md"
+        atomic_write(root / fname, text)
+        print(f"[ipf] 已存 {fname}")
     return 0
 
 
@@ -1024,6 +1118,13 @@ def cmd_review(args):
     if target.get("quote"):
         print(f"人类原话（提交方记录）: {target['quote']}")
     print(f"内容:\n{target['content']}")
+    if target.get("proof"):
+        pr = target["proof"]
+        print("-" * 60)
+        print(f"客观自证: {pr.get('command')}")
+        print(f"结果: exit={pr.get('exit_code')}")
+        if pr.get("output_tail"):
+            print(pr["output_tail"])
     if target["type"] == "requirement":
         print("【需求确认】AI 的理解与你的原话一致吗？"
               "不一致请 amend 说清楚；确认一致才 pass。")
@@ -1248,6 +1349,8 @@ def build_parser():
     a1.add_argument("--choice", dest="choices", action="append", default=None,
                     help="选项: label|内容|优点|缺点；可重复。拿不准时列出交人类选")
     a1.add_argument("--artifact", help="关联产出物文件")
+    a1.add_argument("--proof", default=None,
+                    help="客观自证命令：exit 0 才允许提交，结果存卡")
     a1.add_argument("--desc", default="")
     a1.add_argument("--parent", default=None)
     a1.add_argument("--refs", default=None, help="逗号分隔的锚点ID")
@@ -1338,6 +1441,13 @@ def build_parser():
     s.add_argument("keyword")
     s.add_argument("--type", dest="type", choices=TYPES)
     s.set_defaults(func=cmd_find)
+
+    s = sub.add_parser("brief", help="AI 上工快照（紧凑）；--mermaid 出人看的思维导图")
+    s.add_argument("--mermaid", action="store_true",
+                   help="输出 Mermaid 思维导图（给人/GitHub）")
+    s.add_argument("--save", action="store_true",
+                   help="存到 .ipf/（配合'压缩前先存'）")
+    s.set_defaults(func=cmd_brief)
 
     return p
 

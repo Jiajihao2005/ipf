@@ -1,6 +1,6 @@
 # IPF · 增量评审创作框架
 
-> **当前版本 1.1.1**（MIT 协议）。版本历史见 [CHANGELOG.md](CHANGELOG.md)。
+> **当前版本 2.0.0**（MIT 协议）。版本历史见 [CHANGELOG.md](CHANGELOG.md)。
 
 > **让普通人不用再上"AI 提示词课"，让开发者不用再被 AI 气到吐血。**
 > 大项目交给 AI，它会一口气生成一大堆，然后在某一步悄悄跑偏——返工、检查、上下文越滚越烂。
@@ -94,7 +94,7 @@ ipf review A-0007
 | `ipf mode [review\|normal]` | 查看/切换模式（约定：Agent 不偷偷切） |
 | `ipf status` | 项目状态、pending 提醒 |
 | `ipf context [--type t] [--ids A-1,A-2] [--full] [--source 名]` | 红绿灯 + 按需调取锚点原文（全文展示记入读痕；默认索引页不算"读"） |
-| `ipf anchor add --type … --title … --content … [--goal …] [--quote …] [--refs …] [--choice …] [--artifact …] [--source …]` | 提交锚点。review 模式：红灯时**硬拒绝**；--goal 必填；requirement 必须 --quote 且**不挂产出** |
+| `ipf anchor add --type … --title … --content … [--goal …] [--quote …] [--refs …] [--choice …] [--artifact …] [--proof …] [--source …]` | 提交锚点。review 模式：红灯时**硬拒绝**；--goal 必填；requirement 必须 --quote 且**不挂产出**；--proof 自证命令 exit 0 才可提交 |
 | `ipf anchor revise <id> --content <新表述> [--note <原因>]` | 人类修订 active 锚点：旧→superseded，新直接生效 |
 | `ipf anchor list [--status …] [--type …]` | 列出锚点 |
 | `ipf anchor show <id>` | 锚点详情 JSON（记入读痕） |
@@ -105,6 +105,7 @@ ipf review A-0007
 | `ipf assess` | 手动触发轻评估 |
 | `ipf check` | 一致性检查：未登记文件（疑似绕过 CLI 直写）+ 引用链完整性 |
 | `ipf find <关键词> [--type t]` | 按关键词检索锚点内容（title/content/goal/quote） |
+| `ipf brief [--mermaid] [--save]` | AI 上工快照（紧凑低 token）；--mermaid 出人看的思维导图；--save 存 .ipf/ 配合"压缩前先存" |
 | `ipf stats [--by-type]` | 按 source 的评审验收历史（样本<10 会提示不可信） |
 | `ipf agent set <name> --desc <职责>` | 手写职责声明（路由不靠 AI 自评） |
 | `ipf archive [--days N] [--compress]` | 归档/压缩 logs |
@@ -167,6 +168,17 @@ DSH 插件硬闸（`plugins/ipf-gate/`，以 agent preset 形态安装，模式�
 3. **review 展示 requirement 卡时显示【需求确认】**：AI 的理解与人类原话一致才 pass，
    不一致用 amend 说清楚。
 4. **L2 插件协议新增第 6 条**：需求未确认不产出；需求有歧义先问人类，不要自己猜。
+
+## v2.0.0：站在前人肩膀上
+
+调研了 Spec Kit / CodexSpec / MemoryMaster / phases-oss / EntireContext / iterion 等
+现有工具（见 meta 项目评估卡），借鉴两件并落地：
+
+1. **`ipf brief`（AI 上工快照）**：一行一卡 ≈ 20-40 token，100 张卡 ≈ 2-4k token——
+   给 AI 每轮开工、新会话接手、上下文压缩前恢复用；`--mermaid` 出人/GitHub 看的思维导图；
+   `--save` 存 `.ipf/brief.md`，为"压缩前先存"做准备。
+2. **`--proof` 客观自证**：提交时跑一条可复跑命令，exit 0 才允许挂起，证据存卡、评审展示
+   （借鉴 phases-oss 的 proof 机制，把"客观内容自行处理"机械化）。
 
 ## 已知缺口（未动）
 

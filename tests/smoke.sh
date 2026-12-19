@@ -227,5 +227,29 @@ out2=$($PY "$IPF" review "$rid" --amend "改成扫雷" 2>&1) || fatal "amend r3"
 echo "$out2" | grep -q "确认需求" || fatal "requirement 修订应提示确认需求"
 echo "$out2" | grep -q "闭环" && fatal "requirement 修订不应走重做闭环"
 
+say "v2.0.0: proof 客观自证"
+rid2=$(echo "$out2" | grep "修订锚点" | grep -oE 'A-[0-9]{4}' | head -1)
+$PY "$IPF" review "$rid2" --reject "清队列" >/dev/null 2>&1
+out=$($PY "$IPF" anchor add --type decision --title "自证单元" \
+  --goal "g" --content "c" --proof "python3 -c 'print(42)'" \
+  --source claude 2>&1) || fatal "proof 通过应允许提交"
+pid=$(echo "$out" | grep -oE 'A-[0-9]{4}' | head -1)
+$PY "$IPF" anchor show "$pid" | grep -q '"exit_code": 0' \
+  || fatal "proof 应记录 exit 0"
+out2=$($PY "$IPF" review "$pid" --reject "验收" 2>&1) || fatal "reject 自证卡"
+echo "$out2" | grep -q "客观自证" || fatal "评审应展示自证块"
+$PY "$IPF" anchor add --type decision --title "坏自证" --goal "g" \
+  --content "c" --proof "exit 3" --source claude >/dev/null 2>&1 \
+  && fatal "proof 失败应拒绝提交"
+
+say "v2.0.0: ipf brief 上工快照"
+out=$($PY "$IPF" brief 2>&1) || fatal "brief"
+echo "$out" | grep -q "下一步" || fatal "brief 应含下一步提示"
+echo "$out" | grep -q "\[active" || fatal "brief 应含 active 计数"
+out2=$($PY "$IPF" brief --mermaid 2>&1) || fatal "brief --mermaid"
+echo "$out2" | grep -q "mindmap" || fatal "mermaid 应含 mindmap"
+$PY "$IPF" brief --save >/dev/null 2>&1 || fatal "brief --save"
+[ -f .ipf/brief.md ] || fatal "应生成 .ipf/brief.md"
+
 echo
 echo "SMOKE OK"
