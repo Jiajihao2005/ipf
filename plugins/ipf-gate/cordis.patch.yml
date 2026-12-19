@@ -3,8 +3,8 @@
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: ipf
-        name: IPF 增量评审
-        description: 大项目一步一步来：最小验证单元、人类评审门、锚点事实源。
+        name: 增量评审
+        description: 大项目一步一步来：最小验证单元、人类评审门。
         order: 50
         plugins:
           - id: persona
