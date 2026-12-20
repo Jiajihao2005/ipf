@@ -67,10 +67,18 @@ v1.1.1（代码全量复查）：
   + last_fetch 倒序扫描（时间有序时早停）
 
 v2.0.0（站在前人肩膀上）：
-  + ipf map：项目总览思维导图（Markdown + Mermaid，GitHub 直接渲染），
-    一眼看全貌；修订/取代链、待评审队列、产出物一并列出
+  + ipf brief --mermaid：项目总览思维导图（GitHub 直接渲染），一眼看全貌
   + --proof 客观自证：提交时跑一条可复跑命令，exit 0 才允许挂起，
     结果存卡；评审时摆出自证证据（"客观内容自行处理"机械化）
+
+v2.1.0（不只 DSH：通用硬闸 + 协议接入）：
+  + ipf gate <路径>：通用写闸（红灯且目标在评审项目内 → exit 1），任何外部工具可调
+  + ipf protocol / ipf rules install：协议原文打印 + 写入 AGENTS.md / CLAUDE.md /
+    .cursor/rules/ipf.mdc（块级幂等）
+  + ipf hook claude（PreToolUse 拦截 + SessionStart 注入）/ ipf hook install claude|git
+  + ipf verify <id>：复核 --proof 自证（项目根目录重跑命令、对照提交时 exit code）
+  + 修复：项目内产出登记后移入 artifacts/（check 不再误报）；anchor revise 继承 quote；
+    读痕只记真实调取的锚点；并发写加文件锁（fcntl.flock，非 POSIX 退化无锁）
 """
 from __future__ import annotations
 
@@ -83,10 +91,16 @@ import subprocess
 import sys
 import tarfile
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
-VERSION = "2.0.0"
+try:
+    import fcntl
+except ImportError:  # Windows 等非 POSIX 环境：退化为无锁
+    fcntl = None
+
+VERSION = "2.1.0"
 CONFIG = "ipf.config.json"
 META = ".ipf"
 TYPES = ("requirement", "decision", "style", "convention", "assessment")
@@ -106,9 +120,24 @@ def die(msg: str, code: int = 1):
 
 def atomic_write(p: Path, text: str):
     """临时文件 + 原子替换：写一半崩溃也不会损坏原文件。"""
-    tmp = p.with_name(p.name + ".tmp")
+    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, p)
+
+
+@contextmanager
+def file_lock(root: Path):
+    """跨进程互斥（.ipf/.lock，fcntl.flock）。非 POSIX 环境退化为无锁。"""
+    if fcntl is None:
+        yield
+        return
+    p = meta(root, ".lock")
+    with open(p, "a+", encoding="utf-8") as f:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
 
 
 def root_of(start: str | None = None) -> Path:
@@ -138,11 +167,13 @@ def meta(root: Path, name: str) -> Path:
 
 
 def next_id(root: Path, prefix: str) -> str:
+    # v2.1.0: 读-改-写整段加锁，多进程并发不会撞号
     p = meta(root, "counters.json")
-    c = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
-    n = c.get(prefix, 0) + 1
-    c[prefix] = n
-    atomic_write(p, json.dumps(c))
+    with file_lock(root):
+        c = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+        n = c.get(prefix, 0) + 1
+        c[prefix] = n
+        atomic_write(p, json.dumps(c))
     return f"{prefix}-{n:04d}"
 
 
@@ -151,7 +182,7 @@ def log(root: Path, action: str, detail: dict | None = None):
     d.mkdir(exist_ok=True)
     day = datetime.now().strftime("%Y-%m-%d")
     line = {"ts": now(), "action": action, "detail": detail or {}}
-    with open(d / f"{day}.jsonl", "a", encoding="utf-8") as f:
+    with file_lock(root), open(d / f"{day}.jsonl", "a", encoding="utf-8") as f:
         f.write(json.dumps(line, ensure_ascii=False) + "\n")
 
 
@@ -225,7 +256,8 @@ def new_anchor(root: Path, atype: str, title: str, content: str, status: str,
 def record_read(root: Path, ids: list[str] | None = None,
                 source: str = ""):
     line = {"ts": now(), "ids": ids or [], "source": source or "unknown"}
-    with open(meta(root, "reads.jsonl"), "a", encoding="utf-8") as f:
+    with file_lock(root), open(meta(root, "reads.jsonl"), "a",
+                               encoding="utf-8") as f:
         f.write(json.dumps(line, ensure_ascii=False) + "\n")
 
 
@@ -296,41 +328,43 @@ def parse_choices(raw: list[str] | None) -> list[dict]:
 def anchor_index(root: Path) -> dict[str, dict]:
     """锚点元数据索引（id → type/status/title/parent/review/created_at）。
 
-    以目录签名（A-*.json 文件数 + 最大 mtime）做陈旧检测：
+    以目录签名（每个 A-*.json 的 文件名+大小+mtime）做陈旧检测：
     文件被写/改后签名变化，自动重建；高频读不再全量扫描文件。
     """
     ad = anchors_dir(root)
     files = sorted(ad.glob("A-*.json"))
-    sig = [len(files), max((f.stat().st_mtime_ns for f in files), default=0)]
+    # v2.1.0: 签名细化到每个文件（文件数+最大 mtime 会漏掉"改了旧文件"的情况）
+    sig = [f"{f.name}:{f.stat().st_size}:{f.stat().st_mtime_ns}" for f in files]
     p = meta(root, "index.json")
-    if p.exists():
-        try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-            if data.get("sig") == sig and data.get("v") == 2:
-                return data.get("items", {})
-        except Exception:
-            pass
-    items: dict[str, dict] = {}
-    for f in files:
-        try:
-            a = json.loads(f.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        aid = a.get("id")
-        if not aid:
-            continue
-        items[aid] = {
-            "type": a.get("type", ""),
-            "status": a.get("status", ""),
-            "title": a.get("title", ""),
-            "created_at": a.get("created_at", ""),
-            "parent": a.get("parent"),
-            "review": a.get("review") or {},
-            "proof": a.get("proof") or {},
-        }
-    atomic_write(p, json.dumps({"sig": sig, "v": 2, "items": items},
-                               ensure_ascii=False))
-    return items
+    with file_lock(root):
+        if p.exists():
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+                if data.get("sig") == sig and data.get("v") == 3:
+                    return data.get("items", {})
+            except Exception:
+                pass
+        items: dict[str, dict] = {}
+        for f in files:
+            try:
+                a = json.loads(f.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            aid = a.get("id")
+            if not aid:
+                continue
+            items[aid] = {
+                "type": a.get("type", ""),
+                "status": a.get("status", ""),
+                "title": a.get("title", ""),
+                "created_at": a.get("created_at", ""),
+                "parent": a.get("parent"),
+                "review": a.get("review") or {},
+                "proof": a.get("proof") or {},
+            }
+        atomic_write(p, json.dumps({"sig": sig, "v": 3, "items": items},
+                                   ensure_ascii=False))
+        return items
 
 
 def anchor_meta_list(root: Path, status: str | None = None,
@@ -380,19 +414,36 @@ def add_artifact(root: Path, src_path: str, desc: str = "",
                 f"（decision/style/convention）。需求先 pass 确认，再开工。")
     ad = root / "artifacts"
     ad.mkdir(exist_ok=True)
-    dest = ad / src.name
-    if dest.exists() and src.resolve() != dest.resolve():
-        stem, suf = dest.stem, dest.suffix
-        i = 1
-        while dest.exists():
-            dest = ad / f"{stem}_{i}{suf}"
-            i += 1
-    if src.resolve() != dest.resolve():
-        shutil.copy2(src, dest)
-    rel = str(dest.relative_to(root))
-    idx = load_art(root)
-    idx[rel] = {"desc": desc, "added_at": now(), "anchor": anchor_id}
-    save_art(root, idx)
+    src_abs = src.resolve()
+    with file_lock(root):
+        dest = ad / src.name
+        if dest.exists() and src_abs != dest.resolve():
+            stem, suf = dest.stem, dest.suffix
+            i = 1
+            while dest.exists():
+                dest = ad / f"{stem}_{i}{suf}"
+                i += 1
+        if src_abs != dest.resolve():
+            # v2.1.0: 项目内的产出"收进来"（移动，源文件不再留在根目录被 check 报
+            # 未登记）；项目外的文件保持复制语义（不碰调用方的源文件）。
+            reserved = (root / CONFIG, root / META, root / "anchors", root / "logs")
+            if (root in src_abs.parents and not src_abs.is_relative_to(ad)
+                    and not any(src_abs == r or r in src_abs.parents
+                                for r in reserved)):
+                shutil.move(str(src_abs), str(dest))
+                par = src_abs.parent
+                while par != root and root in par.parents:
+                    try:
+                        par.rmdir()
+                    except OSError:
+                        break
+                    par = par.parent
+            else:
+                shutil.copy2(src_abs, dest)
+        rel = str(dest.relative_to(root))
+        idx = load_art(root)
+        idx[rel] = {"desc": desc, "added_at": now(), "anchor": anchor_id}
+        save_art(root, idx)
     if anchor_id:
         a = get_anchor(root, anchor_id)
         if rel not in a["related_artifacts"]:
@@ -476,6 +527,8 @@ def cmd_init(args):
         print("[ipf] 改已通过的方向: `ipf anchor revise <id> --content ...`。")
         print("[ipf] 第一步：先评估（范围/现状/路线），"
               "评估卡经人类确认后再开工。")
+        print("[ipf] 非 DSH 环境：`ipf rules install --all` 注入协议；"
+              "`ipf hook install claude`（Claude Code）或 `ipf hook install git` 加硬闸。")
     else:
         print("[ipf] 普通模式。需要时 `ipf mode review` 切换。")
     return 0
@@ -497,6 +550,17 @@ def cmd_mode(args):
     if args.mode == "review":
         print("[ipf] 提醒：一轮一个最小单元，挂起后停下等人类评审。")
     return 0
+
+
+def run_proof(root: Path, command: str) -> tuple[int | None, str]:
+    """在项目根目录跑 --proof 自证命令；超时返回 (None, "")。"""
+    try:
+        r = subprocess.run(command, shell=True, capture_output=True, text=True,
+                           cwd=str(root), timeout=120)
+    except subprocess.TimeoutExpired:
+        return None, ""
+    tail = (r.stdout + r.stderr).strip().splitlines()[-8:]
+    return r.returncode, "\n".join(tail)[:800]
 
 
 def cmd_anchor_add(args):
@@ -550,18 +614,16 @@ def cmd_anchor_add(args):
         if not src.is_file():
             die(f"产出物文件不存在: {args.artifact}")
     # v2.0.0: --proof 客观自证——exit 0 才允许挂起（客观内容自行处理机械化）
+    # v2.1.0: 固定在项目根目录跑，保证"可复跑"（ipf verify 复核也是同一口径）
     proof = None
     if args.proof:
-        try:
-            r = subprocess.run(args.proof, shell=True, capture_output=True,
-                               text=True, timeout=120)
-        except subprocess.TimeoutExpired:
+        code, out = run_proof(root, args.proof)
+        if code is None:
             die("proof 超时（120s）")
-        tail = (r.stdout + r.stderr).strip().splitlines()[-8:]
-        proof = {"command": args.proof, "exit_code": r.returncode,
-                 "output_tail": "\n".join(tail)[:800], "at": now()}
-        if r.returncode != 0:
-            die(f"proof 未通过（exit={r.returncode}）：客观自证失败不能提交。\n"
+        proof = {"command": args.proof, "exit_code": code,
+                 "output_tail": out, "at": now()}
+        if code != 0:
+            die(f"proof 未通过（exit={code}）：客观自证失败不能提交。\n"
                 f"{proof['output_tail']}")
     a = new_anchor(root, args.type, args.title, args.content, status,
                    source=args.source, parent=args.parent, refs=refs,
@@ -602,9 +664,10 @@ def cmd_anchor_revise(args):
         die("用法: ipf anchor revise <id> --content <新表述> [--note <原因>]")
     title = args.title or old["title"] + " [修订]"
     goal = args.goal or old.get("goal", "")
+    # v2.1.0: 修订继承人类原话——requirement 修订后原话不能丢
     new = new_anchor(root, old["type"], title, args.content, status="active",
                      source=args.source, parent=old["id"], refs=[old["id"]],
-                     goal=goal)
+                     goal=goal, quote=old.get("quote") or "")
     if args.note:
         new["revision_note"] = args.note
     save_anchor(root, new)
@@ -701,28 +764,35 @@ def cmd_context(args):
     if args.full:
         full_active = [a for a in all_anchors(root, status="active")
                        if a["type"] != "assessment"]
-        record_read(root, ids=[a["id"] for a in full_active], source=args.source)
+        if full_active:
+            record_read(root, ids=[a["id"] for a in full_active],
+                        source=args.source)
         print("## 全部 active 锚点原文（不推荐，仅小项目；大项目请用 --type/--ids）")
         for a in full_active:
             print_anchor_full(a)
     elif args.ids:
+        # v2.1.0: 先校验再记读痕——不存在的 ID 不算"调取过"，也不该进读痕
         ids = [i.strip() for i in args.ids.split(",") if i.strip()]
-        record_read(root, ids=ids, source=args.source)
+        found = []
         for aid in ids:
             a = get_anchor(root, aid)
             if a:
+                found.append(a["id"])
                 print_anchor_full(a)
             else:
                 print(f"[!] 锚点不存在: {aid}")
+        if found:
+            record_read(root, ids=found, source=args.source)
     elif args.type:
         items = [a for a in all_anchors(root, status="active")
                  if a["type"] == args.type]
-        record_read(root, ids=[a["id"] for a in items], source=args.source)
+        if items:
+            record_read(root, ids=[a["id"] for a in items], source=args.source)
         print(f"## active 锚点 [{args.type}] 原文")
         for a in items:
             print_anchor_full(a)
     else:
-        record_read(root, source=args.source)
+        # v2.1.0: 默认索引页只给元数据，不算"读原文"，不再写空读痕
         # v0.5.0: 红绿灯——每步先看能不能动手
         if pending:
             print(f"🛑 红灯：{len(pending)} 个 pending 未评审。"
@@ -884,7 +954,10 @@ def cmd_brief(args):
 def scan_stray_files(root: Path) -> list[str]:
     """项目目录里不在框架管理内的文件/目录（疑似绕过 CLI 直写）。"""
     out = []
-    managed = {CONFIG, ".DS_Store"} | {"anchors", "artifacts", "logs", META}
+    # v2.1.0: 非 DSH 接入会在项目里放 Agent 配置/规则文件，这些不算"未登记产出"
+    managed = ({CONFIG, ".DS_Store", ".git", ".gitignore", ".gitattributes",
+                "AGENTS.md", "CLAUDE.md", ".claude", ".cursor", ".codex"}
+               | {"anchors", "artifacts", "logs", META})
     for p in sorted(root.iterdir()):
         if p.name in managed:
             continue
@@ -1125,6 +1198,7 @@ def cmd_review(args):
         print(f"结果: exit={pr.get('exit_code')}")
         if pr.get("output_tail"):
             print(pr["output_tail"])
+        print(f"可复核: ipf verify {target['id']}（在项目根目录重跑这条命令）")
     if target["type"] == "requirement":
         print("【需求确认】AI 的理解与你的原话一致吗？"
               "不一致请 amend 说清楚；确认一致才 pass。")
@@ -1172,11 +1246,19 @@ def cmd_review(args):
         hint = ("pass | reject <说明> | amend <说明>"
                 if not choices
                 else "reject <说明>（或退出后 ipf pick 选定）")
-        print(f"评审: {hint}  (回车=pass, q=退出)")
+        if choices:
+            print(f"评审: {hint}  (q=退出；回车也退出，不改状态)")
+        else:
+            print(f"评审: {hint}  (回车=pass, q=退出)")
         try:
             line = input("> ").strip()
         except EOFError:
             print()
+            return 0
+        if line == "" and choices:
+            # v2.1.0: 选项卡按回车不再走 die 报错，干净退出并指路 ipf pick
+            print(f"[ipf] 这是待选问题卡：请用 `ipf pick {target['id']} <label>`"
+                  f" 选定。未做更改。")
             return 0
         if line == "":
             result, note = "pass", ""
@@ -1320,6 +1402,285 @@ def cmd_assess_manual(args):
 
 # ---------------- CLI ----------------
 
+# ---------------- 通用硬闸与协议接入（v2.1.0：不只 DSH） ----------------
+# CLI 本来就不依赖平台；这里把 DSH 插件里的两件事——“协议注入 + 红灯写闸”——
+# 做成任何 Agent/工具都能调用的一等命令：
+#   ipf gate <路径>              通用写闸（exit 0 允许 / 1 拒绝）
+#   ipf protocol                 打印操作协议原文
+#   ipf rules install            写进 AGENTS.md / CLAUDE.md / .cursor/rules/ipf.mdc
+#   ipf hook claude              Claude Code 钩子入口（PreToolUse 拦截 + SessionStart 注入）
+#   ipf hook install claude|git  安装对应钩子
+
+PROTOCOL = "\n".join([
+    'IPF 增量评审模式。操作纪律（硬性）：',
+    '1. 每个单元开工前先跑 `ipf context`：🛑 红灯 = 有 pending 未评审，禁止开新单元；',
+    '   只许 `ipf artifact add --anchor <id>` 把产出挂到待评审卡上。',
+    '2. 一个单元 = 一个 `--goal`（人类一眼可判的单一问题）+ 一个产出；',
+    '   做完 `ipf anchor add` 挂起，然后停下等人类评审，绝不批量继续。',
+    '3. 拿不准 / 主观 / 风格取舍：用 `--choice` 提交选项卡，等人类 `ipf pick`。',
+    '4. requirement 卡必须 `--quote` 人类原话；AI 的提案用 `--type decision`。',
+    '5. 动手前用 `ipf context --ids ...` 读相关锚点原文（会记读痕），别靠记忆。',
+    '6. 需求未确认不产出：requirement 卡（含修订卡）先让人类 review pass 确认理解一致，',
+    '   确认前禁止开工做产出；需求有歧义先问人类原话，不要自己猜、不要自己列方案。',
+    '7. 项目第一步先评估：评估范围/现状/路线，评估卡经人类确认后再动手。',
+])
+BLOCK_START = "<!-- ipf:protocol:start -->"
+BLOCK_END = "<!-- ipf:protocol:end -->"
+
+
+def find_root_for(path: Path) -> Path | None:
+    """从 path 所在目录向上找 IPF 项目根；找不到返回 None（不报错）。"""
+    p = path.resolve()
+    start = p if p.is_dir() else p.parent
+    for d in [start, *start.parents]:
+        if (d / CONFIG).is_file():
+            return d
+    return None
+
+
+def gate_decision(target: Path) -> str | None:
+    """通用写闸：返回拒绝原因；None = 允许写入。"""
+    root = find_root_for(target)
+    if root is None:
+        return None
+    try:
+        cfg = json.loads((root / CONFIG).read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if cfg.get("mode") != "review":
+        return None
+    try:
+        target.resolve().relative_to(root)
+    except ValueError:
+        return None  # 目标不在项目目录内：不归本项目管
+    pending = anchor_meta_list(root, status="pending")
+    if not pending:
+        return None
+    ids = ", ".join(a["id"] for a in pending)
+    return ("🛑 IPF 红灯：项目有未评审锚点 " + ids
+            + "。先让人类 `ipf review` 清空评审队列；只读操作不受限；"
+            + "产出请用 `ipf artifact add <文件> --anchor " + pending[0]["id"]
+            + "` 挂到待评审卡上。")
+
+
+def cmd_gate(args):
+    target = Path(args.path)
+    if not target.is_absolute():
+        target = Path.cwd() / target
+    reason = gate_decision(target)
+    if reason:
+        print(reason, file=sys.stderr)
+        return 1
+    if not args.quiet:
+        print("[ipf] 允许写入（无待评审锚点，或目标不在评审项目内）。")
+    return 0
+
+
+def cmd_protocol(args):
+    print(PROTOCOL)
+    return 0
+
+
+def _protocol_block() -> str:
+    return f"{BLOCK_START}\n{PROTOCOL}\n{BLOCK_END}\n"
+
+
+def _upsert_block(path: Path, header: str = "") -> str:
+    """把协议块幂等写进文件：有标记就替换块内内容，无标记就追加。返回动作。"""
+    block = _protocol_block()
+    body = path.read_text(encoding="utf-8") if path.exists() else ""
+    if BLOCK_START in body and BLOCK_END in body:
+        pre = body[:body.index(BLOCK_START)]
+        post = body[body.index(BLOCK_END) + len(BLOCK_END):].lstrip("\n")
+        new = pre + block + post
+        action = "updated"
+    elif body.strip():
+        new = body.rstrip("\n") + "\n\n" + block
+        action = "appended"
+    else:
+        new = header + block
+        action = "created"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write(path, new)
+    return action
+
+
+def cmd_rules(args):
+    if getattr(args, "sub", None) is None:
+        die("用法: ipf rules install [--claude] [--cursor] [--all]")
+    root = root_of()
+    targets = []
+    if args.all or (not args.claude and not args.cursor):
+        targets.append(("AGENTS.md", Path("AGENTS.md"), ""))
+    if args.all or args.claude:
+        targets.append(("CLAUDE.md", Path("CLAUDE.md"), ""))
+    if args.all or args.cursor:
+        mdc_head = ("---\ndescription: IPF 增量评审模式操作协议\n"
+                    "alwaysApply: true\n---\n\n")
+        targets.append((".cursor/rules/ipf.mdc", Path(".cursor/rules/ipf.mdc"),
+                        mdc_head))
+    for label, rel, header in targets:
+        action = _upsert_block(root / rel, header)
+        print(f"[ipf] {label}: {action}")
+    print(f"[ipf] 协议已就位（块标记 {BLOCK_START}，可重复执行）。")
+    print("[ipf] 再加一道硬闸：`ipf hook install claude`（Claude Code）"
+          "或 `ipf hook install git`。")
+    return 0
+
+
+def _hook_command() -> str:
+    return f'python3 "{Path(__file__).resolve()}" hook claude'
+
+
+def _ensure_hook(entries: list, matcher: str) -> None:
+    for e in entries:
+        for h in (e.get("hooks") or []):
+            if "hook claude" in str(h.get("command", "")):
+                return
+    entries.append({"matcher": matcher,
+                    "hooks": [{"type": "command", "command": _hook_command()}]})
+
+
+def cmd_hook_install(args):
+    root = root_of()
+    if args.target == "claude":
+        d = root / ".claude"
+        d.mkdir(exist_ok=True)
+        p = d / "settings.json"
+        settings = {}
+        if p.exists():
+            try:
+                settings = json.loads(p.read_text(encoding="utf-8"))
+            except Exception as e:
+                die(f"{p} 不是合法 JSON：先修好再安装（{e}）")
+        hooks = settings.setdefault("hooks", {})
+        _ensure_hook(hooks.setdefault("PreToolUse", []),
+                     "Write|Edit|MultiEdit|NotebookEdit")
+        _ensure_hook(hooks.setdefault("SessionStart", []),
+                     "startup|resume|clear|compact")
+        atomic_write(p, json.dumps(settings, ensure_ascii=False, indent=2) + "\n")
+        print(f"[ipf] 已写入 {p.relative_to(root)}（PreToolUse + SessionStart 钩子）")
+        print("[ipf] 新开 Claude Code 会话生效：红灯时拦截项目内写文件；"
+              "会话开始自动注入协议。")
+        print("[ipf] 边界：Bash 命令不受拦；配套防线是 ipf check + 人类评审。")
+    elif args.target == "git":
+        gitdir = root / ".git"
+        if not gitdir.is_dir():
+            die(f"项目不是 git 仓库（未找到 {gitdir}）")
+        hooks = gitdir / "hooks"
+        hooks.mkdir(exist_ok=True)
+        p = hooks / "pre-commit"
+        if p.exists() and "IPF-PRE-COMMIT" not in p.read_text(
+                encoding="utf-8", errors="ignore"):
+            die(f"已有非 ipf 安装的 pre-commit 钩子：{p}。"
+                f"请手工合并（或备份移除）后再安装。")
+        script = ("#!/bin/sh\n# IPF-PRE-COMMIT（ipf hook install git 生成）\n"
+                  f'exec python3 "{Path(__file__).resolve()}" hook git "{root}"\n')
+        p.write_text(script, encoding="utf-8")
+        p.chmod(0o755)
+        print(f"[ipf] 已安装 git pre-commit 钩子：{p.relative_to(root)}")
+        print("[ipf] 评审模式有 pending 时拦截提交；确需提交可 `git commit --no-verify`。")
+    return 0
+
+
+def _read_hook_input() -> dict:
+    try:
+        raw = sys.stdin.read()
+        return json.loads(raw) if raw.strip() else {}
+    except Exception:
+        return {}
+
+
+def cmd_hook(args):
+    sub = getattr(args, "sub", None)
+    if not sub:
+        die("用法: ipf hook claude | ipf hook git [项目根] | ipf hook install claude|git")
+    if sub == "git":
+        if args.root:
+            root = Path(args.root)
+            if not (root / CONFIG).is_file():
+                return 0
+        else:
+            root = find_root_for(Path.cwd())
+            if root is None:
+                return 0
+        try:
+            cfg = json.loads((root / CONFIG).read_text(encoding="utf-8"))
+        except Exception:
+            return 0
+        if cfg.get("mode") != "review":
+            return 0
+        pending = anchor_meta_list(root, status="pending")
+        if pending:
+            ids = ", ".join(a["id"] for a in pending)
+            print(f"[ipf] 🛑 红灯：仍有 {len(pending)} 个 pending 未评审（{ids}）。"
+                  f"先 `ipf review` 再提交；确需提交可 `git commit --no-verify`。",
+                  file=sys.stderr)
+            return 1
+        return 0
+    # sub == "claude"：Claude Code 钩子入口，事件类型看 stdin JSON 的 hook_event_name
+    data = _read_hook_input()
+    event = data.get("hook_event_name") or ""
+    cwd = Path(data.get("cwd") or Path.cwd())
+    if event == "SessionStart":
+        root = find_root_for(cwd)
+        if root is not None:
+            try:
+                cfg = json.loads((root / CONFIG).read_text(encoding="utf-8"))
+            except Exception:
+                cfg = {}
+            if cfg.get("mode") == "review":
+                print(json.dumps({"hookSpecificOutput": {
+                    "hookEventName": "SessionStart",
+                    "additionalContext": PROTOCOL}}, ensure_ascii=False))
+        return 0
+    # PreToolUse（缺 hook_event_name 时按 PreToolUse 处理）
+    tool = data.get("tool_name") or ""
+    if tool and tool not in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        return 0
+    ti = data.get("tool_input") or {}
+    fp = ti.get("file_path") or ti.get("notebook_path") or ti.get("path")
+    if not isinstance(fp, str) or not fp.strip():
+        return 0
+    target = Path(fp)
+    if not target.is_absolute():
+        target = cwd / target
+    reason = gate_decision(target)
+    if reason:
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason}}, ensure_ascii=False))
+    return 0
+
+
+def cmd_verify(args):
+    """复核锚点的 --proof 客观自证：项目根目录重跑命令，对照提交时记录的 exit code。"""
+    root = root_of()
+    a = get_anchor(root, args.id)
+    if not a:
+        die(f"锚点不存在: {args.id}")
+    pr = a.get("proof") or {}
+    if not pr.get("command"):
+        die(f"{a['id']} 没有 --proof 自证命令可复核")
+    print(f"[ipf] 复核 {a['id']} 的客观自证（项目根目录重跑）: {pr['command']}")
+    code, out = run_proof(root, pr["command"])
+    if code is None:
+        die("复核超时（120s）")
+    if out:
+        print(out)
+    stored = pr.get("exit_code")
+    if code == stored:
+        print(f"[ipf] ✓ 复核一致: exit={code}（提交时记录 exit={stored}）")
+        ok = code == 0
+    else:
+        print(f"[ipf] ✗ 复核不一致: 现在 exit={code}，提交时记录 exit={stored}")
+        ok = False
+    log(root, "proof.verify", {"id": a["id"], "exit_code": code,
+                               "stored": stored, "ok": ok})
+    return 0 if ok else 1
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog="ipf",
                                 description="增量评审创作框架 CLI")
@@ -1448,6 +1809,41 @@ def build_parser():
     s.add_argument("--save", action="store_true",
                    help="存到 .ipf/（配合'压缩前先存'）")
     s.set_defaults(func=cmd_brief)
+
+    s = sub.add_parser("gate", help="通用写闸：红灯且目标在评审项目内 → exit 1")
+    s.add_argument("path", help="准备写入的文件路径")
+    s.add_argument("--quiet", action="store_true", help="允许时不输出")
+    s.set_defaults(func=cmd_gate)
+
+    s = sub.add_parser("protocol", help="打印 IPF 操作协议原文（可贴进任意规则文件）")
+    s.set_defaults(func=cmd_protocol)
+
+    s = sub.add_parser("rules", help="把操作协议写进 Agent 规则文件（幂等）")
+    rsub = s.add_subparsers(dest="sub")
+    r1 = rsub.add_parser("install",
+                         help="写入 AGENTS.md（默认）/ CLAUDE.md / .cursor/rules/ipf.mdc")
+    r1.add_argument("--claude", action="store_true", help="同时写 CLAUDE.md")
+    r1.add_argument("--cursor", action="store_true", help="同时写 .cursor/rules/ipf.mdc")
+    r1.add_argument("--all", action="store_true", help="三个都写")
+    r1.set_defaults(func=cmd_rules)
+    s.set_defaults(func=cmd_rules)
+
+    s = sub.add_parser("hook", help="外部 Agent 钩子（Claude Code / git）")
+    hsub = s.add_subparsers(dest="sub")
+    h1 = hsub.add_parser("claude", help="Claude Code 钩子入口（读 stdin JSON）")
+    h1.set_defaults(func=cmd_hook)
+    h2 = hsub.add_parser("git", help="git pre-commit 钩子入口")
+    h2.add_argument("root", nargs="?", default=None,
+                    help="IPF 项目根（默认从当前目录向上找）")
+    h2.set_defaults(func=cmd_hook)
+    h3 = hsub.add_parser("install", help="安装钩子：claude 或 git")
+    h3.add_argument("target", choices=("claude", "git"))
+    h3.set_defaults(func=cmd_hook_install)
+    s.set_defaults(func=cmd_hook)
+
+    s = sub.add_parser("verify", help="复核 --proof 客观自证（重跑命令对照 exit code）")
+    s.add_argument("id")
+    s.set_defaults(func=cmd_verify)
 
     return p
 

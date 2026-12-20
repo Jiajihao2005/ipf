@@ -2,7 +2,7 @@
 
 > 全程 AI 开发、AI 上架。边用边学，欢迎挑毛病。
 
-版本 2.0.0 · MIT 协议 · 版本历史见 [CHANGELOG.md](CHANGELOG.md)
+版本 2.1.0 · MIT 协议 · 版本历史见 [CHANGELOG.md](CHANGELOG.md)
 
 一个零依赖的单文件 Python CLI（Python 3.10+，实测 3.9.6 可跑）。它只想解决一件事：**让 AI 干活时每一步先经过你点头，而不是一口气做完再返工。**
 
@@ -95,12 +95,17 @@ ipf review A-0007
 | `ipf anchor show <id>` | 锚点详情 JSON（记入读痕） |
 | `ipf review [<id>] [--pass \| --reject <说明> \| --amend <说明>]` | 人类评审（三种结果，flag 互斥；选项卡只许 reject 或退出后 pick） |
 | `ipf pick <id> <label>` | 从选项卡选定（独立命令，不占评审结果枚举） |
-| `ipf artifact add <文件> [--anchor <id>] [--desc …]` | 登记产出物。红灯时只允许 `--anchor` 指向待评审卡；requirement 卡永不挂产出 |
+| `ipf artifact add <文件> [--anchor <id>] [--desc …]` | 登记产出物（项目内的文件移入 `artifacts/`，项目外的复制进来）。红灯时只允许 `--anchor` 指向待评审卡；requirement 卡永不挂产出 |
 | `ipf artifact list` | 列出产出物 |
 | `ipf assess` | 手动触发轻评估 |
 | `ipf check` | 一致性检查：未登记文件（疑似绕过 CLI 直写）+ 引用链完整性 |
 | `ipf find <关键词> [--type t]` | 按关键词检索锚点内容（title/content/goal/quote） |
 | `ipf brief [--mermaid] [--save]` | AI 上工快照（紧凑低 token）；--mermaid 出人看的思维导图；--save 存 .ipf/ 配合"压缩前先存" |
+| `ipf verify <id>` | 复核 `--proof` 自证：项目根目录重跑命令，对照提交时记录的 exit code |
+| `ipf gate <路径>` | 通用写闸（非 DSH 环境）：红灯且目标在评审项目内 → exit 1，任何工具都能调 |
+| `ipf protocol` | 打印操作协议原文（可贴进任意 Agent 的规则文件） |
+| `ipf rules install [--claude] [--cursor] [--all]` | 把协议写进 `AGENTS.md`（默认）/ `CLAUDE.md` / `.cursor/rules/ipf.mdc`，块级幂等 |
+| `ipf hook install claude \| git` | 安装 Claude Code 钩子（项目 `.claude/settings.json`：PreToolUse 红灯拦截 + SessionStart 注入协议）或 git pre-commit 钩子（红灯拦截提交） |
 | `ipf stats [--by-type]` | 按 source 的评审验收历史（样本<10 会提示不可信） |
 | `ipf agent set <name> --desc <职责>` | 手写职责声明（路由不靠 AI 自评） |
 | `ipf archive [--days N] [--compress]` | 归档/压缩 logs |
@@ -175,9 +180,30 @@ DSH 插件硬闸（`plugins/ipf-gate/`，以 agent preset 形态安装，模式�
 2. **`--proof` 客观自证**：提交时跑一条可复跑命令，exit 0 才允许挂起，证据存卡、评审展示
    （借鉴 phases-oss 的 proof 机制，把"客观内容自行处理"机械化）。
 
+## v2.1.0：不只 DSH——通用硬闸与协议接入
+
+CLI 本来就不依赖平台；这一版把原来只在 DSH 插件里的两件事——**协议注入 + 红灯写闸**——做成任何 Agent / 工具都能调用的一等命令：
+
+- **`ipf gate <路径>`**：通用写闸。红灯时目标文件在评审项目内 → 退出码 1（拒绝）并说明原因；否则 0。任何工具、钩子、脚本都能调。
+- **`ipf protocol`**：打印操作协议原文（7 条纪律）。**`ipf rules install [--claude] [--cursor] [--all]`** 把它写进 `AGENTS.md`（默认）/ `CLAUDE.md` / `.cursor/rules/ipf.mdc`，块级幂等、可重复执行。
+- **Claude Code**：`ipf hook install claude` 写入项目 `.claude/settings.json`——
+  `PreToolUse` 钩子在红灯时拒绝 `Write / Edit / MultiEdit / NotebookEdit`；
+  `SessionStart` 钩子在新会话开始时自动把协议注入上下文（入口命令：`ipf hook claude`，读 stdin JSON）。
+- **git**：`ipf hook install git` 写入 `.git/hooks/pre-commit`——评审模式有 pending 时拦截提交（`git commit --no-verify` 可跳过）。
+- **DSH 插件不变**（`plugins/ipf-gate`）：仍是模式选择器里"增量评审"模式的硬闸，和上面几条互不干扰。
+- 诚实边界不变：Bash 直写拦不住（钩子只覆盖它接入的那个工具）；规则文件只是"注入"，没有强制力，硬闸靠 `gate` / 钩子 / CLI 自身拒绝。
+
+最小用法（任意支持 `AGENTS.md` 的 Agent）：
+
+```bash
+ipf rules install --all            # 协议进 AGENTS.md / CLAUDE.md / .cursor/rules/ipf.mdc
+ipf hook install claude            # Claude Code：红灯写闸 + 会话注入
+ipf gate some/file.html            # 任何工具动手前自检：exit 0 允许，exit 1 拒绝
+```
+
 ## 已知缺口（未动）
 
-- bash 直写绕过（上一条边界）；文件锁（多进程并发写 counters.json/reads.jsonl 会撞号）。
+- bash 直写绕过（上一条边界）；钩子未覆盖 shell 命令。
 - 检索：已提供 `ipf find` 关键词检索；语义/嵌入检索留给规模真正需要时。
 - artifact 无 diff：改版是覆盖还是新登记未定。
 - "当前步骤"记录：未做（红绿灯 + pending 已隐含"做到哪"）。
@@ -192,7 +218,7 @@ DSH 插件硬闸（`plugins/ipf-gate/`，以 agent preset 形态安装，模式�
 
 ```bash
 python3 -m py_compile ipf.py        # 语法检查
-bash tests/smoke.sh                 # 冒烟测试（30 项断言）
+bash tests/smoke.sh                 # 冒烟测试（40 组断言）
 ```
 
 ## 一路怎么走过来的
@@ -206,8 +232,9 @@ bash tests/smoke.sh                 # 冒烟测试（30 项断言）
 - **v0.3 → v0.7**：人类评审门（pass/reject/amend）、选项卡 pick、提交硬闸与红绿灯、需求确认（需求卡必须附人类原话）、读痕（到底读没读卡）、一致性检查；
 - **v1.x**：锚点索引 + 关键词检索（卡片多了不卡）、代码全量复查（原子写、友好报错、坏输入不烧 ID）；
 - **v2.0**：站在前人肩膀上——`ipf brief` 上工快照（给 AI 的紧凑状态）、`--proof` 客观自证；
+- **v2.1**：不只 DSH——通用写闸 `ipf gate`、协议写入 `AGENTS.md` / `CLAUDE.md`、Claude Code 钩子（PreToolUse 红灯拦截 + SessionStart 注入）、git pre-commit 钩子；文件锁、`ipf verify` 复核自证；
 - **DSH 集成**：模式选择器里的"增量评审"模式（plugin/ipf-gate）。
 
-还没解决的（多 Agent 记忆冷读验证、冲突检测、并发锁）都记在 [CHANGELOG.md](CHANGELOG.md) 和 meta 项目里，按真实需要长，不提前造。
+还没解决的（多 Agent 记忆冷读验证、冲突检测）都记在 [CHANGELOG.md](CHANGELOG.md) 和 meta 项目里，按真实需要长，不提前造。
 
 **以上全是 AI 做的，有问题别骂我——提个 issue 就行。**
