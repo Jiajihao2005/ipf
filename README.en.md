@@ -146,3 +146,7 @@ bash tests/smoke.sh                 # smoke tests (40 groups)
 ---
 
 This project is developed with AI assistance and iterated continuously. Issues / PRs / criticism are welcome.
+
+**Other project by the author**: [roundtable-sandbox](https://github.com/Jiajihao2005/roundtable-sandbox) — an AI roundtable behavior sandbox (put a few LLMs at one table and watch them talk / invite / kick).
+
+**Keywords**: incremental review · incremental development · human-in-the-loop · AI coding · Claude Code · Codex · Cursor · DSH · context engineering · spec-driven development · AI coding agents

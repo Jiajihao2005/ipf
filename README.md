@@ -284,3 +284,7 @@ CLI 本来就不依赖平台；这一版把原来只在 DSH 插件里的两件�
 ---
 
 本项目由 AI 辅助开发并持续迭代，欢迎 issue / PR / 挑毛病。
+
+**作者的其他项目**：[roundtable-sandbox](https://github.com/Jiajihao2005/roundtable-sandbox) —— 把几个 AI 放到同一张圆桌的行为实验沙盒（AI 圆桌 / AI 斗蛐蛐）：它们自己聊、自己拉人、自己踢人；可回放、可复盘、能真放权。
+
+**关键词 / Keywords**：增量评审 · 增量开发 · 人机协作 · AI 编程 · Claude Code · Codex · Cursor · DSH · context engineering · human-in-the-loop · spec-driven development · incremental review · AI coding agents
