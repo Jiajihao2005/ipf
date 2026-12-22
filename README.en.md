@@ -7,6 +7,8 @@ Zero-dependency, single-file Python CLI (Python 3.9+) · MIT · agent-agnostic: 
 
 [中文版 README](README.md) · [Changelog](CHANGELOG.md)
 
+> Not a Plan Mode (confirmations do not persist), and not an after-the-fact code review — **a gate both before and after the write**: pending anchors make `gate` exit 1, and the Claude Code PreToolUse hook blocks Write/Edit.
+
 ## The problem
 
 When you give an AI agent a long task, it drifts:
@@ -67,7 +69,7 @@ $ ipf review        # human: pass | reject <note> | amend <note> (or ipf pick)
 ## Quick start
 
 ```bash
-git clone https://github.com/Jiajihao2005/ipf.git
+git clone https://github.com/Jiajihao2005/ai-review-gate.git
 alias ipf='python3 /path/to/ipf/ipf.py'
 
 ipf init mygame --mode review
